@@ -1,0 +1,62 @@
+#!/bin/bash
+# Install Azure AD (Entra ID) remote access management.
+# Allows project members to remotely SSH into Azure Linux VMs using their Azure AD credentials.
+
+# ---------------------------------------------------------------
+# CONFIGURATION — set these before running
+# ---------------------------------------------------------------
+RESOURCE_GROUP="<your-resource-group>"
+VM_NAME="<your-vm-name>"
+SUBSCRIPTION_ID="<your-subscription-id>"
+
+# Users/groups to grant SSH access (choose one role per assignment):
+#   Virtual Machine Administrator Login  -> sudo/root access
+#   Virtual Machine User Login           -> standard user access
+AAD_USER_EMAIL="<user@yourdomain.com>"
+SSH_ROLE="Virtual Machine User Login"   # or "Virtual Machine Administrator Login"
+# ---------------------------------------------------------------
+
+# Install Azure CLI
+curl -sL https://aka.ms/InstallAzureCLIDeb | bash
+
+# Log in to Azure (use managed identity if running inside an Azure VM)
+# az login                          # interactive — for local/manual runs
+az login --identity                  # non-interactive — for VM provisioning via UserData/cloud-init
+
+# Set the active subscription
+az account set --subscription "$SUBSCRIPTION_ID"
+
+# Install the AAD SSH Login VM extension
+# This configures sshd on the VM to validate logins against Azure AD,
+# equivalent to the get_authorized_keys hook used by AWS CodeStar.
+az vm extension set \
+  --publisher Microsoft.Azure.ActiveDirectory \
+  --name AADSSHLoginForLinux \
+  --resource-group "$RESOURCE_GROUP" \
+  --vm-name "$VM_NAME"
+
+# Assign RBAC role so team members can SSH in
+VM_RESOURCE_ID=$(az vm show \
+  --resource-group "$RESOURCE_GROUP" \
+  --name "$VM_NAME" \
+  --query id -o tsv)
+
+az role assignment create \
+  --role "$SSH_ROLE" \
+  --assignee "$AAD_USER_EMAIL" \
+  --scope "$VM_RESOURCE_ID"
+
+# Install Python dependencies
+apt-get update -y
+apt-get install -y python3-pip gcc python3-dev
+pip3 install azure-identity
+pip3 install azure-mgmt-compute
+
+echo "-----------------------------------------------------"
+echo "Setup complete."
+echo "Team members can now SSH using:"
+echo "  az login"
+echo "  az ssh vm -n $VM_NAME -g $RESOURCE_GROUP"
+echo "Or with a standard SSH client after fetching an AAD token:"
+echo "  az ssh config --ip <public-ip> --file ~/.ssh/config"
+echo "-----------------------------------------------------"
